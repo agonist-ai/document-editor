@@ -47,7 +47,6 @@
     "test:consumer": "npm run build && node --test test/consumer.test.mjs",
     "test:package": "npm run build && node --test test/package-artifact.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "prepack": "npm run build",
     "prepublishOnly": "npm test && npm run typecheck && npm run test:consumer && npm run test:package"
   },
   "devDependencies": {

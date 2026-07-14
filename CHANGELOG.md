@@ -11,8 +11,9 @@ follow Semantic Versioning and published artifacts are immutable.
 - Added constrained data-only skin contracts without product-owned presets.
 - Added a frozen runtime version receipt and fail-closed state-contract
   compatibility check.
-- Prepared a public EUPL-1.2 npm artifact containing only compiled ESM,
-  TypeScript declarations, and public release documentation.
+- Prepared a public EUPL-1.2 artifact containing only compiled ESM, TypeScript
+  declarations, and public release documentation.
+- Made exact public Git commit consumption the bootstrap distribution path;
+  committed `dist` removes the need for consumer-side packaging.
 
-This entry describes the release candidate; registry publication and source
-mirror bootstrapping are separate release operations.
+Registry publication remains an optional later promotion operation.

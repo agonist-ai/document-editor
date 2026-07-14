@@ -14,16 +14,18 @@ preset ships in this package.
 
 ## Install
 
-The public artifact is ESM-only and contains compiled JavaScript, TypeScript
-declarations, and release documentation. Pin the exact immutable version in
-production consumers:
+The public artifact is ESM-only and contains committed compiled JavaScript,
+TypeScript declarations, and release documentation. Pin a reviewed public Git
+commit by its full 40-character SHA in production consumers:
 
 ```sh
-npm install --save-exact @agonist/document-editor@0.1.0
+pnpm add --save-exact \
+  "https://codeload.github.com/agonist-ai/document-editor/tar.gz/<reviewed-40-character-commit>"
 ```
 
 No product skins, product adapters, credentials, or private documentation are
-part of the npm artifact.
+part of the artifact. The committed `dist` is the consumer runtime; dependency
+installation does not need to build or publish the package.
 
 ## Runtime version receipt
 
@@ -54,12 +56,12 @@ version rather than an exact package version, so a later package can remain
 compatible without rewriting persisted evidence. Malformed, foreign,
 accessor-backed, and hostile proxied receipts fail closed.
 
-Package versions follow Semantic Versioning and are immutable once published.
-Every artifact change requires a new version. A state-contract increment means
-the current runtime must not interpret the stored state until a documented
+Package versions follow Semantic Versioning. The full Git commit SHA is the
+immutable artifact and rollback identity. A state-contract increment means the
+current runtime must not interpret the stored state until a documented
 migration or compatible runtime is selected. Rollback means restoring the
-consumer's previous exact package pin; an existing npm version is never
-overwritten.
+consumer's previous reviewed commit SHA; branches and tags are not dependency
+authorities.
 
 ## Commands and revisions
 

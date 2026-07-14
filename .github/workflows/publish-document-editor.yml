@@ -1,0 +1,389 @@
+name: Publish @agonist/document-editor
+
+# Canonical template for the public agonist-ai/document-editor mirror. The
+# repository guard deliberately makes publication from the private monorepo
+# impossible because npm cannot emit provenance for a private source repository.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact package version (for example 0.1.0)'
+        required: true
+        type: string
+      expected_commit:
+        description: 'Exact 40-character commit SHA pointed to by the release tag'
+        required: true
+        type: string
+      dist_tag:
+        description: 'npm distribution tag'
+        required: true
+        default: humaniser-dogfood
+        type: choice
+        options:
+          - humaniser-dogfood
+          - latest
+      release_mode:
+        description: 'First package only: bootstrap-direct; all later releases: stage'
+        required: true
+        default: stage
+        type: choice
+        options:
+          - stage
+          - bootstrap-direct
+      confirmation:
+        description: 'Type publish @agonist/document-editor@VERSION'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-agonist-document-editor
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify and publish immutable package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PACKAGE_NAME: '@agonist/document-editor'
+      EXPECTED_REPOSITORY: agonist-ai/document-editor
+      EXPECTED_REPOSITORY_URL: 'git+https://github.com/agonist-ai/document-editor.git'
+      NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
+      VERSION: ${{ inputs.version }}
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      DIST_TAG: ${{ inputs.dist_tag }}
+      RELEASE_MODE: ${{ inputs.release_mode }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - name: Guard public source repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REPOSITORY" != "$EXPECTED_REPOSITORY" ]; then
+            echo "::error::Copy this workflow unchanged to the public $EXPECTED_REPOSITORY mirror before publishing."
+            exit 1
+          fi
+          visibility="$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)"
+          if [ "$visibility" != "public" ]; then
+            echo "::error::npm provenance requires a public source repository; got $visibility."
+            exit 1
+          fi
+
+      - name: Validate exact ref, version, and operator confirmation
+        env:
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Version is not canonical semantic versioning syntax: $VERSION"
+            exit 1
+          fi
+          if ! printf '%s' "$EXPECTED_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::expected_commit must be one exact lowercase 40-character commit SHA."
+            exit 1
+          fi
+          expected_ref="refs/tags/document-editor-v$VERSION"
+          if [ "$GITHUB_REF_VALUE" != "$expected_ref" ]; then
+            echo "::error::Run the workflow from $expected_ref, not $GITHUB_REF_VALUE."
+            exit 1
+          fi
+          if [ "$GITHUB_SHA_VALUE" != "$EXPECTED_COMMIT" ]; then
+            echo "::error::Release ref resolved to $GITHUB_SHA_VALUE, not $EXPECTED_COMMIT."
+            exit 1
+          fi
+          if [ "$CONFIRMATION" != "publish $PACKAGE_NAME@$VERSION" ]; then
+            echo "::error::Confirmation must be exactly: publish $PACKAGE_NAME@$VERSION"
+            exit 1
+          fi
+          if [ "$VERSION" = "0.1.0" ] && [ "$DIST_TAG" != "humaniser-dogfood" ]; then
+            echo "::error::The initial 0.1.0 dogfood artifact must not acquire latest during publication."
+            exit 1
+          fi
+          if [ "$RELEASE_MODE" = "bootstrap-direct" ] && \
+             { [ "$VERSION" != "0.1.0" ] || [ "$DIST_TAG" != "humaniser-dogfood" ]; }; then
+            echo "::error::bootstrap-direct is reserved for @agonist/document-editor@0.1.0 humaniser-dogfood."
+            exit 1
+          fi
+
+      - name: Check out the exact release commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.expected_commit }}
+          persist-credentials: false
+
+      - name: Verify checked-out commit and peeled release tag
+        run: |
+          set -euo pipefail
+          expected_ref="refs/tags/document-editor-v$VERSION"
+          checked_out_commit="$(git rev-parse HEAD)"
+          if [ "$checked_out_commit" != "$EXPECTED_COMMIT" ]; then
+            echo "::error::Checked-out HEAD is $checked_out_commit, not $EXPECTED_COMMIT."
+            exit 1
+          fi
+          if ! tag_commit="$(git rev-parse "$expected_ref^{commit}" 2>/dev/null)"; then
+            echo "::error::The release tag $expected_ref is missing from the checkout."
+            exit 1
+          fi
+          if [ "$tag_commit" != "$EXPECTED_COMMIT" ]; then
+            echo "::error::$expected_ref peels to $tag_commit, not $EXPECTED_COMMIT."
+            exit 1
+          fi
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320  # v4.4.0
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: 24.18.0
+          registry-url: 'https://registry.npmjs.org/'
+          package-manager-cache: false
+
+      - name: Verify mirror release metadata
+        run: |
+          set -euo pipefail
+          test -f pnpm-lock.yaml || {
+            echo "::error::The public mirror must commit its independently generated pnpm-lock.yaml."
+            exit 1
+          }
+          node <<'NODE'
+          const pkg = require('./package.json');
+          const repository = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+          const acceptedRepositories = new Set([
+            process.env.EXPECTED_REPOSITORY_URL,
+            'https://github.com/agonist-ai/document-editor.git',
+          ]);
+          const checks = [
+            [pkg.name === process.env.PACKAGE_NAME, 'package name'],
+            [pkg.version === process.env.VERSION, 'package version'],
+            [pkg.private !== true, 'private flag'],
+            [pkg.license === 'EUPL-1.2', 'EUPL-1.2 license metadata'],
+            [acceptedRepositories.has(repository), 'public repository URL'],
+            [pkg.publishConfig?.access === 'public', 'public publish access'],
+            [pkg.publishConfig?.registry === 'https://registry.npmjs.org/', 'public npm registry'],
+            [pkg.type === 'module', 'ECMAScript module type'],
+            [pkg.main === './dist/index.js', 'runtime entry point'],
+            [pkg.types === './dist/index.d.ts', 'type entry point'],
+            [pkg.exports?.['.']?.import === './dist/index.js', 'root import export'],
+            [pkg.exports?.['.']?.types === './dist/index.d.ts', 'root type export'],
+          ];
+          const failed = checks.filter(([ok]) => !ok).map(([, label]) => label);
+          if (failed.length) throw new Error(`Release metadata mismatch: ${failed.join(', ')}`);
+          NODE
+          test -f LICENSE || { echo "::error::LICENSE is missing."; exit 1; }
+          test -f README.md || { echo "::error::README.md is missing."; exit 1; }
+          test -f CHANGELOG.md || { echo "::error::CHANGELOG.md is missing."; exit 1; }
+          for verifier_file in \
+            scripts/document-editor-release/release-verifier.mjs \
+            scripts/document-editor-release/release-verifier.test.mjs \
+            scripts/document-editor-release/verify-release.mjs; do
+            test -f "$verifier_file" || {
+              echo "::error::The public mirror is missing $verifier_file."
+              exit 1
+            }
+          done
+
+      - name: Install from the frozen mirror lock
+        run: pnpm install --frozen-lockfile --ignore-scripts --registry=https://registry.npmjs.org/
+
+      - name: Test, typecheck, and build
+        run: |
+          set -euo pipefail
+          pnpm test
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test:consumer
+          node --test scripts/document-editor-release/release-verifier.test.mjs
+          pnpm audit --audit-level=high
+          git diff --exit-code
+
+      - name: Pack and verify the exact local release artifact
+        id: verified_artifact
+        run: |
+          set -euo pipefail
+          pack_directory="$RUNNER_TEMP/document-editor-local-pack"
+          receipt="$RUNNER_TEMP/document-editor-local-pack.json"
+          mkdir -p "$pack_directory"
+          npm pack --ignore-scripts --json --pack-destination "$pack_directory" > "$receipt"
+          tarball_filename="$(node -e '
+            const fs = require("node:fs");
+            const [packed] = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!packed || typeof packed.filename !== "string" || packed.filename.includes("/")) process.exit(1);
+            process.stdout.write(packed.filename);
+          ' "$receipt")"
+          expected_filename="agonist-document-editor-$VERSION.tgz"
+          if [ "$tarball_filename" != "$expected_filename" ]; then
+            echo "::error::npm pack produced $tarball_filename, not $expected_filename."
+            exit 1
+          fi
+          tarball_path="$pack_directory/$tarball_filename"
+          node scripts/document-editor-release/verify-release.mjs \
+            --receipt "$receipt" \
+            --tarball "$tarball_path" \
+            --version "$VERSION" \
+            | tee "$RUNNER_TEMP/document-editor-local-verification.json"
+          printf 'tarball_path=%s\n' "$tarball_path" >> "$GITHUB_OUTPUT"
+
+      - name: Guard immutable registry coordinates
+        id: registry
+        run: |
+          set -euo pipefail
+          package_exists=false
+          if npm view "$PACKAGE_NAME" name --json > "$RUNNER_TEMP/package-view.json" 2> "$RUNNER_TEMP/package-view.err"; then
+            package_exists=true
+          elif ! grep -q 'E404' "$RUNNER_TEMP/package-view.err"; then
+            cat "$RUNNER_TEMP/package-view.err" >&2
+            echo "::error::Registry lookup failed for a reason other than package absence."
+            exit 1
+          fi
+
+          if npm view "$PACKAGE_NAME@$VERSION" version --json > "$RUNNER_TEMP/version-view.json" 2> "$RUNNER_TEMP/version-view.err"; then
+            echo "::error::$PACKAGE_NAME@$VERSION already exists and is immutable."
+            exit 1
+          elif ! grep -q 'E404' "$RUNNER_TEMP/version-view.err"; then
+            cat "$RUNNER_TEMP/version-view.err" >&2
+            echo "::error::Version lookup failed for a reason other than version absence."
+            exit 1
+          fi
+
+          if [ "$RELEASE_MODE" = "bootstrap-direct" ] && [ "$package_exists" = true ]; then
+            echo "::error::bootstrap-direct is allowed only while the package does not exist."
+            exit 1
+          fi
+          if [ "$RELEASE_MODE" = "stage" ] && [ "$package_exists" = false ]; then
+            echo "::error::A brand-new package cannot use staged publishing; run the one-time bootstrap first."
+            exit 1
+          fi
+          echo "package_exists=$package_exists" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap the first public version with provenance
+        if: inputs.release_mode == 'bootstrap-direct'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          VERIFIED_TARBALL: ${{ steps.verified_artifact.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::The one-time NPM_BOOTSTRAP_TOKEN secret is required for the first version."
+            exit 1
+          fi
+          if [ ! -f "$VERIFIED_TARBALL" ]; then
+            echo "::error::The verified release tarball is unavailable."
+            exit 1
+          fi
+          npm publish "$VERIFIED_TARBALL" \
+            --ignore-scripts \
+            --access public \
+            --tag "$DIST_TAG" \
+            --provenance
+
+      - name: Stage a subsequent version with trusted publishing
+        if: inputs.release_mode == 'stage'
+        env:
+          VERIFIED_TARBALL: ${{ steps.verified_artifact.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$VERIFIED_TARBALL" ]; then
+            echo "::error::The verified release tarball is unavailable."
+            exit 1
+          fi
+          npm stage publish "$VERIFIED_TARBALL" \
+            --ignore-scripts \
+            --access public \
+            --tag "$DIST_TAG"
+
+      - name: Verify bootstrap registry artifact, consumer, and provenance
+        if: inputs.release_mode == 'bootstrap-direct'
+        run: |
+          set -euo pipefail
+          registry_spec="$PACKAGE_NAME@$VERSION"
+          receipt="$RUNNER_TEMP/document-editor-registry-receipt.json"
+          candidate="$receipt.candidate"
+          for attempt in $(seq 1 24); do
+            if npm view "$registry_spec" --json --registry=https://registry.npmjs.org/ \
+                 > "$candidate" 2> "$RUNNER_TEMP/document-editor-registry-view.err" && \
+               RECEIPT_PATH="$candidate" node <<'NODE'
+          const fs = require('node:fs');
+          const receipt = JSON.parse(fs.readFileSync(process.env.RECEIPT_PATH, 'utf8'));
+          const ready = receipt.name === process.env.PACKAGE_NAME
+            && receipt.version === process.env.VERSION
+            && typeof receipt.dist?.integrity === 'string'
+            && typeof receipt.dist?.tarball === 'string'
+            && receipt.dist?.attestations?.provenance?.predicateType === 'https://slsa.dev/provenance/v1';
+          process.exit(ready ? 0 : 1);
+          NODE
+            then
+              mv "$candidate" "$receipt"
+              break
+            fi
+            rm -f "$candidate"
+            echo "Registry receipt not complete (attempt $attempt/24); retrying."
+            sleep 5
+          done
+          test -s "$receipt" || {
+            echo "::error::The registry did not expose the exact version and provenance receipt within 120 seconds."
+            exit 1
+          }
+
+          pack_directory="$RUNNER_TEMP/document-editor-registry-pack"
+          pack_receipt="$RUNNER_TEMP/document-editor-registry-pack.json"
+          mkdir -p "$pack_directory"
+          npm pack "$registry_spec" --ignore-scripts --json \
+            --registry=https://registry.npmjs.org/ \
+            --pack-destination "$pack_directory" > "$pack_receipt"
+          tarball_filename="$(node -e '
+            const fs = require("node:fs");
+            const [packed] = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!packed || typeof packed.filename !== "string" || packed.filename.includes("/")) process.exit(1);
+            process.stdout.write(packed.filename);
+          ' "$pack_receipt")"
+          node scripts/document-editor-release/verify-release.mjs \
+            --receipt "$receipt" \
+            --tarball "$pack_directory/$tarball_filename" \
+            --version "$VERSION" \
+            --registry-spec "$registry_spec" \
+            --source-repository 'https://github.com/agonist-ai/document-editor' \
+            --source-workflow '.github/workflows/publish-document-editor.yml' \
+            --source-ref "refs/tags/document-editor-v$VERSION" \
+            --source-commit "$EXPECTED_COMMIT" \
+            | tee "$RUNNER_TEMP/document-editor-registry-verification.json"
+
+          VERIFICATION_PATH="$RUNNER_TEMP/document-editor-registry-verification.json" node <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.env.VERIFICATION_PATH, 'utf8'));
+          for (const field of [
+            'registryAccepted',
+            'registryIntegrityVerified',
+            'frozenLockfileInstall',
+            'astroProductionBuild',
+            'revisionReceiptVerified',
+            'provenanceVerified',
+            'sourceProvenanceVerified',
+          ]) {
+            if (report[field] !== true) throw new Error(`Registry verification did not prove ${field}.`);
+          }
+          NODE
+
+          integrity="$(RECEIPT_PATH="$receipt" node -e '
+            const fs = require("node:fs");
+            const receipt = JSON.parse(fs.readFileSync(process.env.RECEIPT_PATH, "utf8"));
+            process.stdout.write(receipt.dist.integrity);
+          ')"
+          printf "### Verified published receipt\n\n- Package: \`%s\`\n- Distribution tag: \`%s\`\n- Integrity: \`%s\`\n- Provenance: bound to the exact repository, workflow, ref, and commit\n- Frozen external install: passed\n- Astro/Vite production build and revision receipt: passed\n" \
+            "$registry_spec" "$DIST_TAG" "$integrity" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record staged-release handoff
+        if: inputs.release_mode == 'stage'
+        run: |
+          printf "### Staged release — not registry-verified\n\n\`%s@%s\` is staged with \`%s\`. Review the staged tarball and approve it with two-factor authentication. Only the separate post-approval registry verifier may mark it published.\n" \
+            "$PACKAGE_NAME" "$VERSION" "$DIST_TAG" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,58 @@
+{
+  "name": "@agonist/document-editor",
+  "version": "0.1.0",
+  "description": "Framework-neutral immutable document editing and review contracts for TypeScript.",
+  "license": "EUPL-1.2",
+  "author": "Agonist Development AB",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agonist-ai/document-editor.git"
+  },
+  "keywords": [
+    "document-editor",
+    "immutable-state",
+    "review-workflow",
+    "typescript"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./version": {
+      "types": "./dist/version.d.ts",
+      "import": "./dist/version.js",
+      "default": "./dist/version.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run src",
+    "test:consumer": "npm run build && node --test test/consumer.test.mjs",
+    "test:package": "npm run build && node --test test/package-artifact.test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test && npm run typecheck && npm run test:consumer && npm run test:package"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "6.4.3",
+    "vitest": "3.2.6"
+  }
+}
